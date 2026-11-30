@@ -7,6 +7,7 @@ on:
     branches: [main]
 
 jobs:
+  # 1. Tests unitaires du backend et build du frontend
   test:
     name: Tests et build
     runs-on: ubuntu-latest
@@ -29,9 +30,47 @@ jobs:
           npm install
           npm run build
 
+  # 2. Test d'intégration : toute la stack démarre et communique
+  integration:
+    name: Test d'intégration Docker Compose
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Démarrer la stack
+        run: docker compose up -d --build
+
+      - name: Attendre que l'API réponde
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fs http://localhost:8080/api/health > /dev/null; then
+              echo "API prête"; exit 0
+            fi
+            sleep 2
+          done
+          echo "L'API n'a pas démarré"; docker compose logs; exit 1
+
+      - name: Vérifier la base de données et le CRUD
+        run: |
+          curl -fs http://localhost:8080/api/health/db
+          curl -fs -X POST http://localhost:8080/api/tasks \
+            -H "Content-Type: application/json" \
+            -d '{"title":"Tâche créée par la CI"}'
+          curl -fs http://localhost:8080/api/tasks | grep "Tâche créée par la CI"
+
+      - name: Logs en cas d'échec
+        if: failure()
+        run: docker compose logs
+
+      - name: Arrêter la stack
+        if: always()
+        run: docker compose down -v
+
+  # 3. Publication des images sur Docker Hub (uniquement sur main)
   docker:
     name: Build et push des images Docker
-    needs: test
+    needs: integration
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
@@ -50,11 +89,15 @@ jobs:
         with:
           context: ./backend
           push: true
-          tags: ${{ secrets.DOCKERHUB_USERNAME }}/taskboard-backend:latest
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/taskboard-backend:latest
+            ${{ secrets.DOCKERHUB_USERNAME }}/taskboard-backend:${{ github.sha }}
 
       - name: Image frontend
         uses: docker/build-push-action@v6
         with:
           context: ./frontend
           push: true
-          tags: ${{ secrets.DOCKERHUB_USERNAME }}/taskboard-frontend:latest
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/taskboard-frontend:latest
+            ${{ secrets.DOCKERHUB_USERNAME }}/taskboard-frontend:${{ github.sha }}
